@@ -13,7 +13,7 @@ import {
   getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult,
   onAuthStateChanged, signOut,
 } from './vendor/firebase-auth.js';
-import { getFirestore, collection, doc, getDoc, onSnapshot, runTransaction } from './vendor/firebase-firestore.js';
+import { getFirestore, collection, doc, getDoc, getDocs, setDoc, onSnapshot, runTransaction } from './vendor/firebase-firestore.js';
 
 // 프로젝트 식별 정보(비밀번호 아님). 데이터 보호는 Firestore 보안 규칙이 담당.
 const firebaseConfig = {
@@ -193,3 +193,17 @@ export async function disconnect() {
   await signOut(auth); state.last = null; state.error = null; emit();
 }
 window.addEventListener('online', flushPending);
+
+/* ---------- 한글 번역 수정본 (utmost_ko/{MM-DD}) : 누구나 읽기, youngpeace@gmail.com 만 쓰기 ---------- */
+export const EDITOR = 'youngpeace@gmail.com';
+export const isEditor = () => !!(user && user.email === EDITOR);
+export async function loadKo() {
+  const snap = await getDocs(collection(db, 'utmost_ko'));
+  const out = {};
+  snap.forEach((d) => { out[d.id] = d.data(); });
+  return out;
+}
+export async function saveKo(id, data) {
+  if (!isEditor()) throw new Error('수정 권한이 없습니다.');
+  await setDoc(doc(db, 'utmost_ko', id), { title: data.title, paras: data.paras, t: Date.now(), by: user.email });
+}

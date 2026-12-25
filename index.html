@@ -193,6 +193,15 @@ body.memo-open footer{display:none}
 .share-pop .btns{display:flex;gap:8px;justify-content:flex-end;margin-top:10px}
 .share-pop .btns button{height:36px;padding:0 14px;border-radius:10px;border:1px solid var(--line);background:var(--btn);cursor:pointer}
 .share-pop .btns .ok{background:var(--accent);border-color:var(--accent);color:#fff}
+.editor-only{display:none !important}
+body.auth.editor .editor-only{display:inline-flex !important}
+#trBtn{position:relative}
+#trBtn.editing{background:#c0392b;border-color:#c0392b;color:#fff}
+#trBtn[data-tip]:hover::after{content:attr(data-tip);position:absolute;top:calc(100% + 6px);right:0;white-space:nowrap;
+  background:var(--ink);color:var(--bg);font-size:12px;font-weight:400;padding:6px 9px;border-radius:8px;z-index:60;box-shadow:0 4px 14px rgba(0,0,0,.25)}
+body.editing #card .ed{outline:1px dashed var(--sub);outline-offset:4px;border-radius:4px;cursor:text}
+body.editing #card .ed:focus{outline:2px solid #c0392b;background:var(--accent-bg)}
+body.editing #card .ed.changed{outline-color:var(--accent)}
 .toast{position:fixed;left:50%;bottom:calc(18px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ink);color:var(--bg);
   border-radius:12px;padding:10px 14px;font-size:14px;display:none;gap:10px;align-items:center;z-index:60;box-shadow:0 6px 20px rgba(0,0,0,.25)}
 .toast button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:6px 10px;cursor:pointer}
@@ -256,6 +265,7 @@ body.memo-open footer{display:none}
       <button class="icon-btn" id="next" aria-label="다음 날">›</button>
     </div>
     <button class="icon-btn" id="auth" title="로그인" aria-label="로그인"></button>
+    <button class="icon-btn editor-only" id="trBtn" title="한글 번역 수정">번역</button>
     <button class="icon-btn auth-only" id="memoBtn">메모</button>
   </div>
   <div class="tools">
@@ -424,7 +434,7 @@ function render(){
     if(ko.note) html+=`<div class="ko">${noteHTML(ko)}</div>`;
   }
   $('card').innerHTML=html;
-  wrapWords(); applyHL();
+  if(editing) makeEditable(); else { wrapWords(); applyHL(); }
   document.title=`${m}/${d} · ${ko&&mode!=='en'?ko.title:enD.title}`;
 }
 
@@ -480,7 +490,7 @@ const actionFor=w=> tool==='x' ? 'erase' : (w.dataset.hl===tool ? 'erase' : tool
 
 /* ---------- navigation ---------- */
 function go(i){
-  flushMemo();
+  flushMemo(); if(editing) saveKoEdit();
   idx=(i+EN.length)%EN.length; render(); window.scrollTo({top:0}); $('card').scrollTop=0;
   history.replaceState(null,'','#'+EN[idx].id);
   if(memoOpen) loadMemo();
@@ -508,7 +518,7 @@ document.addEventListener('keydown',e=>{
 /* swipe to change day (off while a highlighter is active or inside the memo) */
 let sx=null,sy=null;
 document.addEventListener('touchstart',e=>{
-  if(tool || modalOpen() || e.target.closest('#memo,#divider')){sx=null;return;}
+  if(tool || editing || modalOpen() || e.target.closest('#memo,#divider')){sx=null;return;}
   sx=e.touches[0].clientX;sy=e.touches[0].clientY;},{passive:true});
 document.addEventListener('touchend',e=>{ if(sx===null) return;
   const dx=e.changedTouches[0].clientX-sx, dy=e.changedTouches[0].clientY-sy;
@@ -717,7 +727,7 @@ function showCloud(st){
 let cloudLoading=null;
 function loadCloud(){
   if(cloud) return Promise.resolve(cloud);
-  if(!cloudLoading) cloudLoading=import('./sync.js').then(m=>{ cloud=m; m.onState(st=>{ showCloud(st); reconcile(st); }); return m; })
+  if(!cloudLoading) cloudLoading=import('./sync.js').then(m=>{ cloud=m; m.onState(st=>{ showCloud(st); reconcile(st); refreshEditor(st); }); loadKoEdits(); return m; })
     .catch(e=>{ cloudLoading=null; showCloud({error:'동기화 기능을 불러오지 못했습니다(네트워크 확인).'}); throw e; });
   return cloudLoading;
 }
@@ -753,10 +763,74 @@ $('shareNative').onclick=()=>{
 };
 document.addEventListener('click',e=>{ if(!e.target.closest('#sharePop,#shareFab')) $('sharePop').classList.remove('open'); });
 
+/* ---------- 한글 번역 수정 (youngpeace@gmail.com 전용) ---------- */
+let editing=false, KOEDIT=store.get('koEdits',{});
+function applyKoEdits(map){
+  Object.entries(map||{}).forEach(([id,e])=>{ if(KO[id] && e && Array.isArray(e.paras)) KO[id]={...KO[id],title:e.title||KO[id].title,paras:e.paras}; });
+}
+function refreshEditor(st){
+  const ed=!!(st.email && cloud && cloud.isEditor && cloud.isEditor());
+  document.body.classList.toggle('editor',ed);
+  if(!ed && editing) setEditing(false);
+  measureHeader();
+}
+let koLoaded=false;
+function loadKoEdits(){
+  if(koLoaded||!cloud||!cloud.loadKo) return; koLoaded=true;
+  cloud.loadKo().then(map=>{ KOEDIT=map; store.set('koEdits',map); if(EN.length){ applyKoEdits(map); if(!editing) render(); } })
+    .catch(()=>{ koLoaded=false; });
+}
+const esc=t=>t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+function ser(node){            // 굵게·기울임만 남기고 정리
+  let s='';
+  node.childNodes.forEach(n=>{
+    if(n.nodeType===3) s+=esc(n.nodeValue);
+    else if(n.nodeType===1){
+      const t=n.tagName, inner=ser(n);
+      if(t==='B'||t==='STRONG') s+=inner?`<b>${inner}</b>`:'';
+      else if(t==='I'||t==='EM') s+=inner?`<i>${inner}</i>`:'';
+      else if(t==='BR') s+=' ';
+      else s+=inner;
+    }
+  });
+  return s;
+}
+const norm=h=>{ const d=document.createElement('div'); d.innerHTML=h; return ser(d).replace(/\u00a0/g,' ').replace(/\s+/g,' ').trim(); };
+function makeEditable(){
+  $('card').querySelectorAll('.ko [data-sec]').forEach(el=>{
+    if(el.dataset.sec==='v') return;
+    el.contentEditable='true'; el.spellcheck=false; el.classList.add('ed');
+  });
+}
+function saveKoEdit(){
+  const id=curId(), ko=KO[id]; if(!ko) return;
+  const get=sec=>{ const el=$('card').querySelector(`.ko [data-sec="${sec}"]`); return el?norm(el.innerHTML):null; };
+  const title=get('t') ?? ko.title;
+  const paras=ko.paras.map((p,i)=>{ const v=get('p'+i); return v===null?p:v; });
+  const changed = norm(title)!==norm(ko.title) || paras.some((p,i)=>p!==norm(ko.paras[i]));
+  if(!changed) return;
+  KO[id]={...ko,title,paras}; KOEDIT[id]={title,paras}; store.set('koEdits',KOEDIT);
+  if(cloud && cloud.saveKo) cloud.saveKo(id,{title,paras}).then(()=>showMsg('번역을 저장했습니다.',1500)).catch(e=>showMsg('저장 실패: '+(e.code||e.message),5000));
+}
+function setEditing(on){
+  if(!on && editing){ if(document.activeElement && document.activeElement.isContentEditable) document.activeElement.blur(); saveKoEdit(); }
+  editing=on;
+  if(on){ setTool(null); if(mode==='en'){ mode='ko'; applyPrefs(); } }
+  document.body.classList.toggle('editing',on);
+  const b=$('trBtn'); b.textContent=on?'수정중':'번역'; b.classList.toggle('editing',on);
+  if(on){ b.dataset.tip='번역 수정모드를 종료하려면 클릭하세요'; b.title=''; } else { delete b.dataset.tip; b.title='한글 번역 수정'; }
+  render();
+}
+$('trBtn').onclick=()=>setEditing(!editing);
+$('card').addEventListener('focusout',e=>{ if(editing && e.target.classList && e.target.classList.contains('ed')) saveKoEdit(); });
+$('card').addEventListener('keydown',e=>{ if(editing && e.key==='Enter' && e.target.isContentEditable) e.preventDefault(); });   // 문단 수는 영문과 1:1 유지
+$('card').addEventListener('paste',e=>{ if(!editing||!e.target.closest('.ed')) return; e.preventDefault();
+  document.execCommand('insertText',false,(e.clipboardData||window.clipboardData).getData('text').replace(/\s+/g,' ')); });
+
 /* ---------- boot ---------- */
 applyPrefs(); applyAuth(); applyWidth(); loadCloud().catch(()=>{});
 Promise.all([fetch('data/en.json').then(r=>r.json()), fetch('data/ko.json').then(r=>r.json()).catch(()=>({}))])
- .then(([en,ko])=>{EN=en;KO=ko;
+ .then(([en,ko])=>{EN=en;KO=ko; applyKoEdits(KOEDIT);
    const h=location.hash.slice(1); idx=idToIdx(/^\d\d-\d\d$/.test(h)?h:todayId()); render();
    window.addEventListener('hashchange',()=>{ const k=location.hash.slice(1); if(/^\d\d-\d\d$/.test(k) && k!==curId()) go(idToIdx(k)); });})
  .catch(()=>{$('card').textContent='데이터를 불러오지 못했습니다. 네트워크 연결을 확인해 주십시오.';});
